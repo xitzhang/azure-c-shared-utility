@@ -34,6 +34,36 @@ typedef struct X509_SCHANNEL_HANDLE_DATA_TAG
     x509_CERT_TYPE cert_type;
 } X509_SCHANNEL_HANDLE_DATA;
 
+#if _MSC_VER > 1500 && !defined(WINCE)
+static void free_ncrypt_handles(X509_SCHANNEL_HANDLE_DATA* x509_handle)
+{
+    if (x509_handle->x509hcryptkey != 0)
+    {
+        SECURITY_STATUS status = NCryptFreeObject(x509_handle->x509hcryptkey);
+        if (status != ERROR_SUCCESS)
+        {
+            LogError("NCryptFreeObject for key handle failed with error 0x%08X", status);
+        }
+        else
+        {
+            x509_handle->x509hcryptkey = 0;
+        }
+    }
+    if (x509_handle->hProv != 0)
+    {
+        SECURITY_STATUS status = NCryptFreeObject(x509_handle->hProv);
+        if (status != ERROR_SUCCESS)
+        {
+            LogError("NCryptFreeObject for provider handle failed with error 0x%08X", status);
+        }
+        else
+        {
+            x509_handle->hProv = 0;
+        }
+    }
+}
+#endif
+
 static unsigned char* convert_cert_to_binary(const char* crypt_value, DWORD* crypt_length)
 {
     unsigned char* result;
@@ -245,6 +275,49 @@ static int set_ecc_certificate_info(X509_SCHANNEL_HANDLE_DATA* x509_handle, unsi
 static int set_rsa_certificate_info(X509_SCHANNEL_HANDLE_DATA* x509_handle, unsigned char* x509privatekeyBlob, DWORD x509privatekeyBlobSize)
 {
     int result;
+#if _MSC_VER > 1500 && !defined(WINCE)
+    SECURITY_STATUS status = NCryptOpenStorageProvider(&x509_handle->hProv, MS_KEY_STORAGE_PROVIDER, 0);
+    if (status != ERROR_SUCCESS)
+    {
+        LogError("NCryptOpenStorageProvider failed with error 0x%08X", status);
+        result = __FAILURE__;
+    }
+    else
+    {
+        /* Import the decoded CAPI blob as an ephemeral CNG key; no named key is persisted. */
+        status = NCryptImportKey(x509_handle->hProv, 0, LEGACY_RSAPRIVATE_BLOB, NULL,
+            &x509_handle->x509hcryptkey, x509privatekeyBlob, x509privatekeyBlobSize, 0);
+        if (status != ERROR_SUCCESS)
+        {
+            LogError("NCryptImportKey failed with error 0x%08X", status);
+            result = __FAILURE__;
+        }
+        else
+        {
+            CERT_KEY_CONTEXT keyContext;
+            memset(&keyContext, 0, sizeof(keyContext));
+            keyContext.cbSize = sizeof(keyContext);
+            keyContext.hNCryptKey = x509_handle->x509hcryptkey;
+            keyContext.dwKeySpec = CERT_NCRYPT_KEY_SPEC;
+
+            /* The X509 handle owns the key until x509_schannel_destroy, not the certificate. */
+            if (!CertSetCertificateContextProperty(x509_handle->x509certificate_context,
+                CERT_KEY_CONTEXT_PROP_ID, CERT_STORE_NO_CRYPT_RELEASE_FLAG, &keyContext))
+            {
+                LogErrorWinHTTPWithGetLastErrorAsString("unable to set CNG certificate key context");
+                result = __FAILURE__;
+            }
+            else
+            {
+                result = 0;
+            }
+        }
+        if (result != 0)
+        {
+            free_ncrypt_handles(x509_handle);
+        }
+    }
+#else
     /*Codes_SRS_X509_SCHANNEL_02_005: [ x509_schannel_create shall call CryptAcquireContext. ]*/
     /*at this moment, both the private key and the certificate are decoded for further usage*/
     if (!CryptAcquireContext(&(x509_handle->hProv), NULL, MS_ENH_RSA_AES_PROV, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
@@ -290,6 +363,7 @@ static int set_rsa_certificate_info(X509_SCHANNEL_HANDLE_DATA* x509_handle, unsi
             }
         }
     }
+#endif
     return result;
 }
 
@@ -414,6 +488,9 @@ void x509_schannel_destroy(X509_SCHANNEL_HANDLE x509_schannel_handle)
         /*Codes_SRS_X509_SCHANNEL_02_012: [ Otherwise, x509_schannel_destroy shall free all used resources. ]*/
         X509_SCHANNEL_HANDLE_DATA* x509crypto = (X509_SCHANNEL_HANDLE_DATA*)x509_schannel_handle;
 
+#if _MSC_VER > 1500 && !defined(WINCE)
+        free_ncrypt_handles(x509crypto);
+#else
         if (x509crypto->cert_type == x509_TYPE_RSA)
         {
             if (!CryptDestroyKey(x509crypto->x509hcryptkey))
@@ -425,19 +502,7 @@ void x509_schannel_destroy(X509_SCHANNEL_HANDLE x509_schannel_handle)
                 LogErrorWinHTTPWithGetLastErrorAsString("unable to CryptReleaseContext");
             }
         }
-        else
-        {
-#if _MSC_VER > 1500 && !defined(WINCE)
-            if (x509crypto->x509hcryptkey != 0)
-            {
-                (void)NCryptFreeObject(x509crypto->x509hcryptkey);
-            }
-            if (x509crypto->hProv != 0)
-            {
-                (void)NCryptFreeObject(x509crypto->hProv);
-            }
 #endif
-        }
         if (!CertFreeCertificateContext(x509crypto->x509certificate_context))
         {
             LogErrorWinHTTPWithGetLastErrorAsString("unable to CertFreeCertificateContext");

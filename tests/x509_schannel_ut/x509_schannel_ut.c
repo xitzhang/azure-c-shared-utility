@@ -11,6 +11,7 @@
 #define WINADVAPI
 
 #include "windows.h"
+#include <wchar.h>
 
 #ifdef __cplusplus
 #include <cstdlib>
@@ -272,6 +273,33 @@ static BOOL my_CryptReleaseContext(
 }
 
 #if _MSC_VER > 1500
+static SECURITY_STATUS my_NCryptOpenStorageProvider(NCRYPT_PROV_HANDLE* phProvider, LPCWSTR pszProviderName, DWORD dwFlags)
+{
+    (void)pszProviderName;
+    (void)dwFlags;
+    *phProvider = (NCRYPT_PROV_HANDLE)my_gballoc_malloc(3);
+    return ERROR_SUCCESS;
+}
+
+static SECURITY_STATUS my_NCryptImportKey(NCRYPT_PROV_HANDLE hProvider, NCRYPT_KEY_HANDLE hImportKey,
+    LPCWSTR pszBlobType, NCryptBufferDesc* pParameterList, NCRYPT_KEY_HANDLE* phKey,
+    PBYTE pbData, DWORD cbData, DWORD dwFlags)
+{
+    (void)hProvider;
+    (void)hImportKey;
+    (void)pszBlobType;
+    (void)pParameterList;
+    (void)pbData;
+    (void)cbData;
+    (void)dwFlags;
+    if (pParameterList == NULL)
+    {
+        ASSERT_IS_TRUE(wcscmp(LEGACY_RSAPRIVATE_BLOB, pszBlobType) == 0);
+    }
+    *phKey = (NCRYPT_KEY_HANDLE)my_gballoc_malloc(4);
+    return ERROR_SUCCESS;
+}
+
 static SECURITY_STATUS my_NCryptFreeObject(_In_ NCRYPT_HANDLE hObject)
 {
     my_gballoc_free((void*)hObject);
@@ -307,6 +335,16 @@ static BOOL my_CertSetCertificateContextProperty(
     (void)dwPropId;
     (void)dwFlags;
     (void)pvData;
+#if _MSC_VER > 1500
+    if (dwPropId == CERT_KEY_CONTEXT_PROP_ID)
+    {
+        const CERT_KEY_CONTEXT* keyContext = (const CERT_KEY_CONTEXT*)pvData;
+        ASSERT_ARE_EQUAL(uint32_t, CERT_STORE_NO_CRYPT_RELEASE_FLAG, dwFlags);
+        ASSERT_ARE_EQUAL(size_t, sizeof(CERT_KEY_CONTEXT), keyContext->cbSize);
+        ASSERT_ARE_EQUAL(uint32_t, CERT_NCRYPT_KEY_SPEC, keyContext->dwKeySpec);
+        ASSERT_IS_NOT_NULL((void*)keyContext->hNCryptKey);
+    }
+#endif
     return TRUE;
 }
 
@@ -370,10 +408,10 @@ TEST_SUITE_INITIALIZE(a)
     REGISTER_GLOBAL_MOCK_HOOK(CertFreeCertificateContext, my_CertFreeCertificateContext);
 
 #if _MSC_VER > 1500
-    REGISTER_GLOBAL_MOCK_RETURN(NCryptOpenStorageProvider, ERROR_SUCCESS);
+    REGISTER_GLOBAL_MOCK_HOOK(NCryptOpenStorageProvider, my_NCryptOpenStorageProvider);
     REGISTER_GLOBAL_MOCK_FAIL_RETURN(NCryptOpenStorageProvider, ERROR_INVALID_FUNCTION);
 
-    REGISTER_GLOBAL_MOCK_RETURN(NCryptImportKey, ERROR_SUCCESS);
+    REGISTER_GLOBAL_MOCK_HOOK(NCryptImportKey, my_NCryptImportKey);
     REGISTER_GLOBAL_MOCK_FAIL_RETURN(NCryptImportKey, ERROR_INVALID_FUNCTION);
 
     REGISTER_GLOBAL_MOCK_HOOK(NCryptFreeObject, my_NCryptFreeObject);
@@ -447,10 +485,21 @@ static void setup_x509_schannel_create_mocks(void)
     STRICT_EXPECTED_CALL(gballoc_malloc(IGNORED_NUM_ARG)); /*this is allocating space for the decoded private key*/
     STRICT_EXPECTED_CALL(CryptDecodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, PKCS_RSA_PRIVATE_KEY, IGNORED_PTR_ARG, IGNORED_NUM_ARG, 0, NULL, IGNORED_PTR_ARG, IGNORED_PTR_ARG)); /*this is asking "how big is the decoded private key? (from binary)*/
     STRICT_EXPECTED_CALL(CertCreateCertificateContext(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, IGNORED_PTR_ARG, IGNORED_NUM_ARG)); /*create a certificate context from an encoded certificate*/
+#if _MSC_VER > 1500
+    STRICT_EXPECTED_CALL(NCryptOpenStorageProvider(IGNORED_PTR_ARG, MS_KEY_STORAGE_PROVIDER, 0))
+        .IgnoreArgument_pszProviderName();
+    STRICT_EXPECTED_CALL(NCryptImportKey((NCRYPT_PROV_HANDLE)IGNORED_PTR_ARG, 0, LEGACY_RSAPRIVATE_BLOB,
+        NULL, IGNORED_PTR_ARG, IGNORED_PTR_ARG, IGNORED_NUM_ARG, 0))
+        .IgnoreArgument_hProvider()
+        .IgnoreArgument_pszBlobType();
+    STRICT_EXPECTED_CALL(CertSetCertificateContextProperty(IGNORED_PTR_ARG,
+        CERT_KEY_CONTEXT_PROP_ID, CERT_STORE_NO_CRYPT_RELEASE_FLAG, IGNORED_PTR_ARG));
+#else
     STRICT_EXPECTED_CALL(CryptAcquireContextA(IGNORED_PTR_ARG, NULL, MS_ENH_RSA_AES_PROV, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)); /*this is acquire a handle to a key container within a cryptographic service provider*/
     STRICT_EXPECTED_CALL(CryptImportKey((HCRYPTPROV)IGNORED_PTR_ARG, IGNORED_PTR_ARG, IGNORED_NUM_ARG, (HCRYPTKEY)NULL, 0, IGNORED_PTR_ARG)) /*tranferring the key from the blob to the cryptrographic key provider*/
         .IgnoreArgument_hProv();
     STRICT_EXPECTED_CALL(CertSetCertificateContextProperty(IGNORED_PTR_ARG, CERT_KEY_PROV_HANDLE_PROP_ID, 0, IGNORED_PTR_ARG)); /*give the private key*/
+#endif
     STRICT_EXPECTED_CALL(gballoc_free(IGNORED_PTR_ARG));
     STRICT_EXPECTED_CALL(gballoc_free(IGNORED_PTR_ARG));
     STRICT_EXPECTED_CALL(gballoc_free(IGNORED_PTR_ARG));
@@ -603,10 +652,17 @@ TEST_FUNCTION(x509_schannel_destroy_succeeds)
     X509_SCHANNEL_HANDLE h = x509_schannel_create("certificate", "private key");
     umock_c_reset_all_calls();
 
+#if _MSC_VER > 1500
+    STRICT_EXPECTED_CALL(NCryptFreeObject((NCRYPT_HANDLE)IGNORED_PTR_ARG))
+        .IgnoreArgument_hObject();
+    STRICT_EXPECTED_CALL(NCryptFreeObject((NCRYPT_HANDLE)IGNORED_PTR_ARG))
+        .IgnoreArgument_hObject();
+#else
     STRICT_EXPECTED_CALL(CryptDestroyKey((HCRYPTKEY)IGNORED_PTR_ARG))
         .IgnoreArgument_hKey();
     STRICT_EXPECTED_CALL(CryptReleaseContext((HCRYPTPROV)IGNORED_PTR_ARG, 0))
         .IgnoreArgument_hProv();
+#endif
     STRICT_EXPECTED_CALL(CertFreeCertificateContext(IGNORED_PTR_ARG))
         .IgnoreArgument_pCertContext();
     STRICT_EXPECTED_CALL(gballoc_free(h));

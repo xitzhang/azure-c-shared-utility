@@ -36,9 +36,9 @@ x509_schannel_create creates a handle wrapping a PCCERT_CONTEXT and other inform
 
 **SRS_X509_SCHANNEL_07_001: [** `x509_schannel_create` shall determine whether the certificate is of type RSA or ECC. **]** 
 
-**SRS_X509_SCHANNEL_02_005: [** `x509_schannel_create` shall call `CryptAcquireContext`. **]**
+**SRS_X509_SCHANNEL_02_005: [** On supported desktop Windows compilers, `x509_schannel_create` shall call `NCryptOpenStorageProvider`. Windows CE and legacy compilers shall use `CryptAcquireContext`. **]**
 
-**SRS_X509_SCHANNEL_02_006: [** `x509_schannel_create` shall import the private key by calling `CryptImportKey`. **]**
+**SRS_X509_SCHANNEL_02_006: [** On supported desktop Windows compilers, `x509_schannel_create` shall import the private key with `NCryptImportKey`. RSA keys shall be ephemeral and associated with the certificate through `CERT_KEY_CONTEXT_PROP_ID` with `CERT_NCRYPT_KEY_SPEC`. The X509 handle shall own and release the key and provider handles on failure or destruction. Windows CE and legacy compilers shall use `CryptImportKey`. **]**
 
 **SRS_X509_SCHANNEL_02_007: [** `x509_schannel_create` shall create a cerficate context by calling `CertCreateCertificateContext`. **]**
 

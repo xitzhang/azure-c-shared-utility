@@ -201,7 +201,7 @@ CONCRETE_IO_HANDLE socketio_create(void* io_create_parameters)
                         result->hostname = (char*)malloc(malloc_size);
                         if (result->hostname != NULL)
                         {
-                            (void)strcpy(result->hostname, socket_io_config->hostname);
+                            (void)memcpy(result->hostname, socket_io_config->hostname, malloc_size);
                         }
                     }
 

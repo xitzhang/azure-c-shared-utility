@@ -337,7 +337,7 @@ char* Base32_Encode_Bytes(const unsigned char* source, size_t size)
         }
         else
         {
-            strcpy(result, "");
+            result[0] = '\0';
         }
     }
     else
